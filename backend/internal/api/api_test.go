@@ -39,17 +39,16 @@ func newServer(t *testing.T) *httptest.Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS orders, listings, users CASCADE`); err != nil {
+	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS images, orders, listings, users CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	srv := &api.Server{
-		Store:     store.New(pool),
-		Tokens:    auth.Tokens{Secret: []byte("test-secret"), TTL: time.Hour},
-		UploadDir: t.TempDir(),
-		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Store:  store.New(pool),
+		Tokens: auth.Tokens{Secret: []byte("test-secret"), TTL: time.Hour},
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	ts := httptest.NewServer(srv.Routes())
 	t.Cleanup(ts.Close)
@@ -402,10 +401,21 @@ func TestUpload(t *testing.T) {
 	if resp.StatusCode != 400 {
 		t.Fatalf("non-image should be rejected, got %d", resp.StatusCode)
 	}
-	// The upload directory is not listable.
+	// Served with the detected type and long-lived caching; unknown names are 404.
+	again, _ := http.Get(ts.URL + out["url"])
+	if ct := again.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("content type = %q, want image/png", ct)
+	}
+	again.Body.Close()
+	missing, _ := http.Get(ts.URL + "/uploads/doesnotexist.png")
+	if missing.StatusCode != 404 {
+		t.Fatalf("missing image should be 404, got %d", missing.StatusCode)
+	}
+	missing.Body.Close()
+	// There is no listing of uploads.
 	list, _ := http.Get(ts.URL + "/uploads/")
 	if list.StatusCode == 200 {
-		t.Fatal("upload directory should not be listable")
+		t.Fatal("uploads should not be listable")
 	}
 	list.Body.Close()
 }

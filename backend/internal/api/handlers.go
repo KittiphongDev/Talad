@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/mail"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -315,23 +313,27 @@ func (s *Server) cancelOrder(w http.ResponseWriter, r *http.Request) {
 
 var imageExt = map[string]string{"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
 
-const maxUpload = 5 << 20
+// maxUpload stays under the 4.5 MB request body limit of serverless hosts like Vercel.
+const maxUpload = 4 << 20
+
+const uploadTooBig = "please choose an image up to 4 MB"
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUpload+(64<<10))
 	file, _, err := r.FormFile("image")
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "please choose an image up to 5 MB")
+		writeError(w, http.StatusBadRequest, uploadTooBig)
 		return
 	}
 	defer file.Close()
 
 	data, err := io.ReadAll(io.LimitReader(file, maxUpload+1))
 	if err != nil || len(data) > maxUpload {
-		writeError(w, http.StatusBadRequest, "please choose an image up to 5 MB")
+		writeError(w, http.StatusBadRequest, uploadTooBig)
 		return
 	}
-	ext, ok := imageExt[http.DetectContentType(data)]
+	contentType := http.DetectContentType(data)
+	ext, ok := imageExt[contentType]
 	if !ok {
 		writeError(w, http.StatusBadRequest, "only JPG, PNG, WEBP or GIF images are allowed")
 		return
@@ -339,13 +341,28 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	name := hex.EncodeToString(b) + ext
-	if err := os.MkdirAll(s.UploadDir, 0o755); err != nil {
-		s.storeError(w, err, "")
-		return
-	}
-	if err := os.WriteFile(filepath.Join(s.UploadDir, name), data, 0o644); err != nil {
+	if err := s.Store.SaveImage(r.Context(), name, contentType, data, userID(r)); err != nil {
 		s.storeError(w, err, "")
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"url": "/uploads/" + name})
+}
+
+// serveImage returns an uploaded photo. Names are random and never reused, so the
+// response can be cached forever.
+func (s *Server) serveImage(w http.ResponseWriter, r *http.Request) {
+	contentType, data, err := s.Store.Image(r.Context(), r.PathValue("name"))
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.storeError(w, err, "")
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
 }

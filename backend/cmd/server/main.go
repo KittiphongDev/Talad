@@ -50,7 +50,6 @@ func main() {
 	srv := &api.Server{
 		Store:     store.New(pool),
 		Tokens:    auth.Tokens{Secret: []byte(secret), TTL: 7 * 24 * time.Hour},
-		UploadDir: env("UPLOAD_DIR", "uploads"),
 		StaticDir: os.Getenv("STATIC_DIR"),
 		Log:       log,
 	}

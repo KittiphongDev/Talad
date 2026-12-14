@@ -37,3 +37,13 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE UNIQUE INDEX IF NOT EXISTS orders_one_open_per_buyer
     ON orders (listing_id, buyer_id) WHERE status IN ('pending', 'accepted');
 CREATE INDEX IF NOT EXISTS orders_buyer_idx ON orders (buyer_id);
+
+-- Uploaded listing photos live in the database, so the API needs no writable disk
+-- (serverless hosts such as Vercel only give functions a temporary filesystem).
+CREATE TABLE IF NOT EXISTS images (
+    name         TEXT        PRIMARY KEY,
+    content_type TEXT        NOT NULL,
+    data         BYTEA       NOT NULL,
+    uploader_id  BIGINT      REFERENCES users(id) ON DELETE SET NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);

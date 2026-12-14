@@ -9,7 +9,7 @@ A full-stack web app where people post items for sale, browse and search listing
 ## Features
 
 - Sign up / log in with email and password (bcrypt hashes, JWT access tokens)
-- Post, edit and delete listings with a photo upload (type-checked by file content, 5 MB limit)
+- Post, edit and delete listings with a photo upload (type-checked by file content, 4 MB limit, stored in PostgreSQL so the server needs no writable disk)
 - Search by keyword, filter by category and price range, sort by newest or price, paginated
 - Buy flow: a buyer sends a request with a message → the seller accepts or rejects → on accept the item is marked sold, every other pending request is rejected, and both sides see each other's contact email
 - The accept step runs in one database transaction with row locks, so two accepts for the same item can never both succeed (covered by a concurrency test)
@@ -19,7 +19,7 @@ A full-stack web app where people post items for sale, browse and search listing
 
 ```
 backend/
-  cmd/server      HTTP server (serves the API, uploads, and optionally the built frontend)
+  cmd/server      HTTP server (serves the API, photos, and optionally the built frontend)
   cmd/seed        demo data
   internal/api    routes, handlers, validation, integration tests
   internal/store  SQL queries and the order state machine
@@ -121,5 +121,4 @@ They cover auth, ownership checks, validation, search/filter/sort/pagination, th
 | `DATABASE_URL` | `postgres://postgres:postgres@localhost:5433/talad?sslmode=disable` | |
 | `JWT_SECRET` | insecure dev value (warns) | Set this in any real deployment |
 | `PORT` | `8080` | |
-| `UPLOAD_DIR` | `uploads` | Where photos are stored |
 | `STATIC_DIR` | empty | Path to `frontend/dist` to serve the app from Go |

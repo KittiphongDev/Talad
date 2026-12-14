@@ -26,12 +26,8 @@ services:
       DATABASE_URL: postgres://postgres:postgres@db:5432/talad?sslmode=disable
       JWT_SECRET: change-me-in-production
       STATIC_DIR: /app/web
-      UPLOAD_DIR: /app/uploads
     ports:
       - "8080:8080"
-    volumes:
-      - uploads:/app/uploads
 
 volumes:
   pgdata:
-  uploads:

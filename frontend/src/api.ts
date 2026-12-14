@@ -72,7 +72,7 @@ const thaiErrors: Record<string, string> = {
   'only JPG, PNG, WEBP or GIF images are allowed': 'ใช้ได้เฉพาะรูป JPG, PNG, WEBP หรือ GIF',
   'password must be 8-72 characters': 'รหัสผ่านต้องยาว 8–72 ตัวอักษร',
   'please choose a category': 'เลือกหมวดหมู่ก่อน',
-  'please choose an image up to 5 MB': 'รูปต้องไม่เกิน 5 MB',
+  'please choose an image up to 4 MB': 'รูปต้องไม่เกิน 4 MB',
   'please choose the item condition': 'เลือกสภาพสินค้าก่อน',
   'please enter a valid email': 'อีเมลไม่ถูกต้อง',
   'price must be between 0 and 10,000,000 baht': 'ราคาต้องอยู่ระหว่าง 0–10,000,000 บาท',

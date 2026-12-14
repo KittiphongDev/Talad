@@ -54,8 +54,8 @@ export default function ListingForm() {
 
   async function onFile(file: File | undefined) {
     if (!file) return
-    if (file.size > 5 * 1024 * 1024) {
-      setError('รูปต้องไม่เกิน 5 MB')
+    if (file.size > 4 * 1024 * 1024) {
+      setError('รูปต้องไม่เกิน 4 MB')
       return
     }
     setUploading(true)
@@ -131,7 +131,7 @@ export default function ListingForm() {
             />
           </label>
           <p className="muted small dropzone-hint">
-            {form.imageUrl ? (uploading ? 'กำลังอัปโหลด…' : 'คลิกที่รูปเพื่อเปลี่ยน') : 'JPG, PNG, WEBP ไม่เกิน 5 MB รูปชัดช่วยให้ขายไวขึ้น'}
+            {form.imageUrl ? (uploading ? 'กำลังอัปโหลด…' : 'คลิกที่รูปเพื่อเปลี่ยน') : 'JPG, PNG, WEBP ไม่เกิน 4 MB รูปชัดช่วยให้ขายไวขึ้น'}
           </p>
         </div>
 

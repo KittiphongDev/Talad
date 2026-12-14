@@ -18,7 +18,6 @@ import (
 type Server struct {
 	Store     *store.Store
 	Tokens    auth.Tokens
-	UploadDir string
 	StaticDir string // optional: built frontend to serve at /
 	Log       *slog.Logger
 }
@@ -57,7 +56,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/orders/{id}/cancel", s.requireUser(s.cancelOrder))
 
 	mux.HandleFunc("POST /api/uploads", s.requireUser(s.upload))
-	mux.Handle("GET /uploads/", http.StripPrefix("/uploads/", http.FileServer(noDirFS{http.Dir(s.UploadDir)})))
+	mux.HandleFunc("GET /uploads/{name}", s.serveImage)
 
 	if s.StaticDir != "" {
 		mux.Handle("GET /", spaHandler(s.StaticDir))
@@ -161,7 +160,7 @@ func (s *Server) storeError(w http.ResponseWriter, err error, conflictMsg string
 	}
 }
 
-// noDirFS stops http.FileServer from listing the upload directory.
+// noDirFS stops http.FileServer from listing directories of the built frontend.
 type noDirFS struct{ fs http.FileSystem }
 
 func (n noDirFS) Open(name string) (http.File, error) {
