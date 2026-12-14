@@ -53,7 +53,6 @@ frontend/         React + TypeScript app (Vite)
 | POST | `/api/orders/{id}/accept` · `reject` · `cancel` | ✓ | Seller accepts/rejects, buyer cancels |
 | GET / POST | `/api/orders/{id}/messages?after=` | ✓ buyer or seller | Chat history / send |
 | GET | `/api/orders/{id}/ws?after=` | token as subprotocol | Live chat (WebSocket) |
-| POST | `/api/uploads` | ✓ | Upload a photo → URL |
 | GET | `/uploads/{name}[?size=thumb]` | | Photo or its thumbnail |
 | GET | `/api/cron/expire-orders` | `CRON_SECRET` | Expire stale requests |
 | POST | `/api/uploads` | ✓ | Upload an image (multipart field `image`) |
