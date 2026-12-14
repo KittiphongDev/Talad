@@ -257,34 +257,45 @@ func (s *Store) Listings(ctx context.Context, f ListingFilter) (ListingPage, err
 	}
 
 	var page ListingPage
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM listings l `+whereSQL, args...).Scan(&page.Total); err != nil {
-		return page, err
-	}
-	if f.Sort == "relevance" && q != "" {
-		// Title hits first, then the closest title, then the closest anywhere, then newest.
-		args = append(args, likeEscape(q), q)
-		order = fmt.Sprintf(`l.title ILIKE '%%' || $%d || '%%' DESC,
-			word_similarity($%[2]d, l.title) DESC,
-			word_similarity($%[2]d, l.title || ' ' || l.description) DESC,
-			l.created_at DESC, l.id DESC`, len(args)-1, len(args))
-	}
-	args = append(args, f.Limit, f.Offset)
-	rows, err := s.pool.Query(ctx, fmt.Sprintf(
-		`SELECT %s FROM listings l JOIN users u ON u.id = l.seller_id %s ORDER BY %s LIMIT $%d OFFSET $%d`,
-		listingCols, whereSQL, order, len(args)-1, len(args)), args...)
-	if err != nil {
-		return page, err
-	}
-	defer rows.Close()
-	page.Items = []Listing{}
-	for rows.Next() {
-		l, err := scanListing(rows)
-		if err != nil {
-			return page, err
+	// Both queries run in one read-only transaction so SET LOCAL can apply the
+	// typo threshold to them alone. (Setting it when the connection opens doesn't
+	// work everywhere: Neon's proxy drops custom startup settings.)
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		// How close a word must be to count as a typo match (0 to 1). The default 0.6
+		// misses most Thai typos; 0.4 catches "คียบอด" for "คีย์บอร์ด".
+		if _, err := tx.Exec(ctx, `SET LOCAL pg_trgm.word_similarity_threshold = 0.4`); err != nil {
+			return err
 		}
-		page.Items = append(page.Items, l)
-	}
-	return page, rows.Err()
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM listings l `+whereSQL, args...).Scan(&page.Total); err != nil {
+			return err
+		}
+		if f.Sort == "relevance" && q != "" {
+			// Title hits first, then the closest title, then the closest anywhere, then newest.
+			args = append(args, likeEscape(q), q)
+			order = fmt.Sprintf(`l.title ILIKE '%%' || $%d || '%%' DESC,
+				word_similarity($%[2]d, l.title) DESC,
+				word_similarity($%[2]d, l.title || ' ' || l.description) DESC,
+				l.created_at DESC, l.id DESC`, len(args)-1, len(args))
+		}
+		args = append(args, f.Limit, f.Offset)
+		rows, err := tx.Query(ctx, fmt.Sprintf(
+			`SELECT %s FROM listings l JOIN users u ON u.id = l.seller_id %s ORDER BY %s LIMIT $%d OFFSET $%d`,
+			listingCols, whereSQL, order, len(args)-1, len(args)), args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		page.Items = []Listing{}
+		for rows.Next() {
+			l, err := scanListing(rows)
+			if err != nil {
+				return err
+			}
+			page.Items = append(page.Items, l)
+		}
+		return rows.Err()
+	})
+	return page, err
 }
 
 // ---------- orders ----------
