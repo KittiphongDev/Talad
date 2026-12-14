@@ -368,12 +368,25 @@ func (s *Store) AcceptOrder(ctx context.Context, orderID, sellerID int64) (Order
 	}
 	defer tx.Rollback(ctx)
 
-	var listingID, owner int64
-	var orderStatus, listingStatus string
-	err = tx.QueryRow(ctx,
-		`SELECT o.listing_id, l.seller_id, o.status, l.status
-		 FROM orders o JOIN listings l ON l.id = o.listing_id
-		 WHERE o.id = $1 FOR UPDATE OF o, l`, orderID).Scan(&listingID, &owner, &orderStatus, &listingStatus)
+	// Lock the listing before any of its orders. Every accept for a listing queues on
+	// that one row first, so two accepts can never hold locks the other one needs
+	// (locking order and listing together let them deadlock).
+	var listingID int64
+	err = tx.QueryRow(ctx, `SELECT listing_id FROM orders WHERE id = $1`, orderID).Scan(&listingID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Order{}, ErrNotFound
+	}
+	if err != nil {
+		return Order{}, err
+	}
+	var owner int64
+	var listingStatus string
+	if err := tx.QueryRow(ctx,
+		`SELECT seller_id, status FROM listings WHERE id = $1 FOR UPDATE`, listingID).Scan(&owner, &listingStatus); err != nil {
+		return Order{}, err
+	}
+	var orderStatus string
+	err = tx.QueryRow(ctx, `SELECT status FROM orders WHERE id = $1 FOR UPDATE`, orderID).Scan(&orderStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Order{}, ErrNotFound
 	}
