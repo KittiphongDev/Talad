@@ -1,0 +1,411 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"log/slog"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KittiphongDev/talad/backend/internal/api"
+	"github.com/KittiphongDev/talad/backend/internal/auth"
+	"github.com/KittiphongDev/talad/backend/internal/db"
+	"github.com/KittiphongDev/talad/backend/internal/store"
+)
+
+// These are integration tests: they need a real PostgreSQL database in TEST_DATABASE_URL.
+// Every test starts from empty tables.
+
+func newServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS orders, listings, users CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	srv := &api.Server{
+		Store:     store.New(pool),
+		Tokens:    auth.Tokens{Secret: []byte("test-secret"), TTL: time.Hour},
+		UploadDir: t.TempDir(),
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	ts := httptest.NewServer(srv.Routes())
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+type client struct {
+	t     *testing.T
+	base  string
+	token string
+}
+
+// do sends a JSON request, checks the status code and decodes the response into out (if not nil).
+func (c *client) do(method, path string, body any, wantStatus int, out any) {
+	c.t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, c.base+path, r)
+	req.Header.Set("Content-Type", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != wantStatus {
+		c.t.Fatalf("%s %s: status %d, want %d; body: %s", method, path, resp.StatusCode, wantStatus, raw)
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			c.t.Fatalf("decode %s: %v (%s)", path, err, raw)
+		}
+	}
+}
+
+func register(t *testing.T, base, email, name string) *client {
+	t.Helper()
+	c := &client{t: t, base: base}
+	var resp struct {
+		Token string     `json:"token"`
+		User  store.User `json:"user"`
+	}
+	c.do("POST", "/api/auth/register", map[string]string{"email": email, "password": "password123", "displayName": name}, 201, &resp)
+	c.token = resp.Token
+	return c
+}
+
+func sampleListing(title string, price int) store.ListingInput {
+	return store.ListingInput{Title: title, Description: "used for one semester", Price: price, Category: "books", Condition: "good"}
+}
+
+func TestAuth(t *testing.T) {
+	ts := newServer(t)
+	anon := &client{t: t, base: ts.URL}
+
+	register(t, ts.URL, "Alice@Example.com", "Alice")
+
+	// The same email (any case) can't register twice.
+	anon.do("POST", "/api/auth/register", map[string]string{"email": "alice@example.com", "password": "password123", "displayName": "A2"}, 409, nil)
+	// Input validation.
+	anon.do("POST", "/api/auth/register", map[string]string{"email": "not-an-email", "password": "password123", "displayName": "X"}, 400, nil)
+	anon.do("POST", "/api/auth/register", map[string]string{"email": "bob@example.com", "password": "short", "displayName": "Bob"}, 400, nil)
+
+	// Login works with the right password only.
+	anon.do("POST", "/api/auth/login", map[string]string{"email": "alice@example.com", "password": "wrong-password"}, 401, nil)
+	var login struct {
+		Token string `json:"token"`
+	}
+	anon.do("POST", "/api/auth/login", map[string]string{"email": "alice@example.com", "password": "password123"}, 200, &login)
+
+	me := &client{t: t, base: ts.URL, token: login.Token}
+	var u store.User
+	me.do("GET", "/api/me", nil, 200, &u)
+	if u.Email != "alice@example.com" || u.DisplayName != "Alice" {
+		t.Fatalf("unexpected user %+v", u)
+	}
+
+	// Protected routes reject missing or forged tokens.
+	anon.do("GET", "/api/me", nil, 401, nil)
+	(&client{t: t, base: ts.URL, token: "forged.token.value"}).do("GET", "/api/me", nil, 401, nil)
+}
+
+func TestListingCRUDAndPermissions(t *testing.T) {
+	ts := newServer(t)
+	alice := register(t, ts.URL, "alice@example.com", "Alice")
+	bob := register(t, ts.URL, "bob@example.com", "Bob")
+	anon := &client{t: t, base: ts.URL}
+
+	// Validation.
+	bad := sampleListing("ab", 100)
+	alice.do("POST", "/api/listings", bad, 400, nil)
+	bad = sampleListing("Calculus textbook", 100)
+	bad.Category = "weapons"
+	alice.do("POST", "/api/listings", bad, 400, nil)
+	anon.do("POST", "/api/listings", sampleListing("Calculus textbook", 100), 401, nil)
+
+	var l store.Listing
+	alice.do("POST", "/api/listings", sampleListing("Calculus textbook", 350), 201, &l)
+	if l.SellerName != "Alice" || l.Status != "available" || l.Price != 350 {
+		t.Fatalf("unexpected listing %+v", l)
+	}
+
+	// Anyone can read it.
+	var got store.Listing
+	anon.do("GET", fmt.Sprintf("/api/listings/%d", l.ID), nil, 200, &got)
+	anon.do("GET", "/api/listings/999999", nil, 404, nil)
+
+	// Only the owner can edit or delete.
+	upd := sampleListing("Calculus textbook (2nd ed.)", 300)
+	bob.do("PUT", fmt.Sprintf("/api/listings/%d", l.ID), upd, 403, nil)
+	alice.do("PUT", fmt.Sprintf("/api/listings/%d", l.ID), upd, 200, &got)
+	if got.Title != "Calculus textbook (2nd ed.)" || got.Price != 300 {
+		t.Fatalf("update not applied: %+v", got)
+	}
+	bob.do("DELETE", fmt.Sprintf("/api/listings/%d", l.ID), nil, 403, nil)
+	alice.do("DELETE", fmt.Sprintf("/api/listings/%d", l.ID), nil, 204, nil)
+	anon.do("GET", fmt.Sprintf("/api/listings/%d", l.ID), nil, 404, nil)
+}
+
+func TestSearchFilterSort(t *testing.T) {
+	ts := newServer(t)
+	alice := register(t, ts.URL, "alice@example.com", "Alice")
+	anon := &client{t: t, base: ts.URL}
+
+	items := []store.ListingInput{
+		{Title: "iPad Air 5", Price: 12000, Category: "electronics", Condition: "like_new"},
+		{Title: "Desk lamp", Price: 250, Category: "home", Condition: "good"},
+		{Title: "Physics book", Description: "covers mechanics", Price: 180, Category: "books", Condition: "fair"},
+		{Title: "Mechanical keyboard", Price: 1500, Category: "electronics", Condition: "good"},
+	}
+	for _, in := range items {
+		alice.do("POST", "/api/listings", in, 201, nil)
+	}
+
+	var page store.ListingPage
+	anon.do("GET", "/api/listings?category=electronics&sort=price_asc", nil, 200, &page)
+	if page.Total != 2 || page.Items[0].Title != "Mechanical keyboard" {
+		t.Fatalf("category filter/sort wrong: %+v", page)
+	}
+	// Text search covers title and description, case-insensitive.
+	anon.do("GET", "/api/listings?q=MECHANIC", nil, 200, &page)
+	if page.Total != 2 {
+		t.Fatalf("search should match title and description, got %d", page.Total)
+	}
+	anon.do("GET", "/api/listings?minPrice=200&maxPrice=2000&sort=price_desc", nil, 200, &page)
+	if page.Total != 2 || page.Items[0].Price != 1500 || page.Items[1].Price != 250 {
+		t.Fatalf("price range wrong: %+v", page)
+	}
+	anon.do("GET", "/api/listings?limit=1&offset=1", nil, 200, &page)
+	if page.Total != 4 || len(page.Items) != 1 {
+		t.Fatalf("pagination wrong: total=%d items=%d", page.Total, len(page.Items))
+	}
+	anon.do("GET", "/api/listings?minPrice=abc", nil, 400, nil)
+}
+
+func TestBuyFlow(t *testing.T) {
+	ts := newServer(t)
+	seller := register(t, ts.URL, "seller@example.com", "Seller")
+	buyer1 := register(t, ts.URL, "buyer1@example.com", "Buyer One")
+	buyer2 := register(t, ts.URL, "buyer2@example.com", "Buyer Two")
+
+	var l store.Listing
+	seller.do("POST", "/api/listings", sampleListing("Rice cooker", 400), 201, &l)
+	buy := fmt.Sprintf("/api/listings/%d/orders", l.ID)
+
+	// Sellers can't buy their own item; buyers can't send two open requests.
+	seller.do("POST", buy, map[string]string{"message": "me"}, 400, nil)
+	var o1, o2 store.Order
+	buyer1.do("POST", buy, map[string]string{"message": "Can pick up at Siam"}, 201, &o1)
+	buyer1.do("POST", buy, map[string]string{"message": "again"}, 409, nil)
+	buyer2.do("POST", buy, map[string]string{"message": ""}, 201, &o2)
+
+	// Contact details stay hidden while pending.
+	if o1.Contact != "" {
+		t.Fatalf("contact leaked before acceptance: %q", o1.Contact)
+	}
+
+	var incoming []store.Order
+	seller.do("GET", "/api/orders/incoming", nil, 200, &incoming)
+	if len(incoming) != 2 {
+		t.Fatalf("seller should see 2 requests, got %d", len(incoming))
+	}
+
+	// Buyers can't accept; the seller accepts buyer1.
+	buyer1.do("POST", fmt.Sprintf("/api/orders/%d/accept", o1.ID), nil, 404, nil)
+	var accepted store.Order
+	seller.do("POST", fmt.Sprintf("/api/orders/%d/accept", o1.ID), nil, 200, &accepted)
+	if accepted.Status != "accepted" || accepted.Contact != "buyer1@example.com" {
+		t.Fatalf("seller should now see buyer contact: %+v", accepted)
+	}
+
+	// The listing is sold, the other request was rejected, and buyer1 sees the seller's email.
+	var got store.Listing
+	seller.do("GET", fmt.Sprintf("/api/listings/%d", l.ID), nil, 200, &got)
+	if got.Status != "sold" {
+		t.Fatalf("listing should be sold, got %s", got.Status)
+	}
+	var out2 []store.Order
+	buyer2.do("GET", "/api/orders/outgoing", nil, 200, &out2)
+	if len(out2) != 1 || out2[0].Status != "rejected" {
+		t.Fatalf("other buyer should be rejected: %+v", out2)
+	}
+	var out1 []store.Order
+	buyer1.do("GET", "/api/orders/outgoing", nil, 200, &out1)
+	if out1[0].Contact != "seller@example.com" {
+		t.Fatalf("buyer should see seller contact after acceptance: %+v", out1[0])
+	}
+
+	// Sold items: no new requests, no edits, no deletes, and they leave the public feed.
+	buyer2.do("POST", buy, map[string]string{"message": "still there?"}, 409, nil)
+	seller.do("PUT", fmt.Sprintf("/api/listings/%d", l.ID), sampleListing("Rice cooker", 1), 409, nil)
+	seller.do("DELETE", fmt.Sprintf("/api/listings/%d", l.ID), nil, 409, nil)
+	var page store.ListingPage
+	buyer2.do("GET", "/api/listings", nil, 200, &page)
+	if page.Total != 0 {
+		t.Fatalf("sold listing should not be in the public feed")
+	}
+	// A closed request can't be accepted again.
+	seller.do("POST", fmt.Sprintf("/api/orders/%d/accept", o2.ID), nil, 409, nil)
+}
+
+func TestRejectAndCancel(t *testing.T) {
+	ts := newServer(t)
+	seller := register(t, ts.URL, "seller@example.com", "Seller")
+	buyer := register(t, ts.URL, "buyer@example.com", "Buyer")
+	stranger := register(t, ts.URL, "x@example.com", "Stranger")
+
+	var l store.Listing
+	seller.do("POST", "/api/listings", sampleListing("Bike helmet", 500), 201, &l)
+	var o store.Order
+	buyer.do("POST", fmt.Sprintf("/api/listings/%d/orders", l.ID), map[string]string{}, 201, &o)
+
+	// Strangers can't see or touch it; a buyer can't reject; a seller can't cancel.
+	stranger.do("POST", fmt.Sprintf("/api/orders/%d/reject", o.ID), nil, 404, nil)
+	buyer.do("POST", fmt.Sprintf("/api/orders/%d/reject", o.ID), nil, 403, nil)
+	seller.do("POST", fmt.Sprintf("/api/orders/%d/cancel", o.ID), nil, 403, nil)
+
+	var cancelled store.Order
+	buyer.do("POST", fmt.Sprintf("/api/orders/%d/cancel", o.ID), nil, 200, &cancelled)
+	if cancelled.Status != "cancelled" {
+		t.Fatalf("want cancelled, got %s", cancelled.Status)
+	}
+	seller.do("POST", fmt.Sprintf("/api/orders/%d/reject", o.ID), nil, 409, nil)
+
+	// After cancelling, the buyer may ask again, and the seller can reject it.
+	var again store.Order
+	buyer.do("POST", fmt.Sprintf("/api/listings/%d/orders", l.ID), map[string]string{}, 201, &again)
+	seller.do("POST", fmt.Sprintf("/api/orders/%d/reject", again.ID), nil, 200, nil)
+
+	var got store.Listing
+	seller.do("GET", fmt.Sprintf("/api/listings/%d", l.ID), nil, 200, &got)
+	if got.Status != "available" {
+		t.Fatalf("rejecting must not change the listing, got %s", got.Status)
+	}
+}
+
+// Two sellers' accept clicks race for the same item: exactly one request may win.
+func TestConcurrentAcceptSellsOnce(t *testing.T) {
+	ts := newServer(t)
+	seller := register(t, ts.URL, "seller@example.com", "Seller")
+	var l store.Listing
+	seller.do("POST", "/api/listings", sampleListing("Monitor 27 inch", 3000), 201, &l)
+
+	var ids []int64
+	for i := range 5 {
+		b := register(t, ts.URL, fmt.Sprintf("b%d@example.com", i), fmt.Sprintf("B%d", i))
+		var o store.Order
+		b.do("POST", fmt.Sprintf("/api/listings/%d/orders", l.ID), map[string]string{}, 201, &o)
+		ids = append(ids, o.ID)
+	}
+
+	var wg sync.WaitGroup
+	codes := make(chan int, len(ids))
+	for _, id := range ids {
+		wg.Add(1)
+		go func(id int64) {
+			defer wg.Done()
+			req, _ := http.NewRequest("POST", fmt.Sprintf("%s/api/orders/%d/accept", ts.URL, id), nil)
+			req.Header.Set("Authorization", "Bearer "+seller.token)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			codes <- resp.StatusCode
+		}(id)
+	}
+	wg.Wait()
+	close(codes)
+	ok := 0
+	for c := range codes {
+		if c == 200 {
+			ok++
+		} else if c != 409 {
+			t.Fatalf("unexpected status %d", c)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("exactly one accept should succeed, got %d", ok)
+	}
+}
+
+func TestUpload(t *testing.T) {
+	ts := newServer(t)
+	alice := register(t, ts.URL, "alice@example.com", "Alice")
+
+	send := func(name string, data []byte) (*http.Response, map[string]string) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		fw, _ := mw.CreateFormFile("image", name)
+		fw.Write(data)
+		mw.Close()
+		req, _ := http.NewRequest("POST", ts.URL+"/api/uploads", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer "+alice.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]string
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp, out
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	img.Set(1, 1, color.RGBA{255, 0, 0, 255})
+	var pngBuf bytes.Buffer
+	_ = png.Encode(&pngBuf, img)
+
+	resp, out := send("photo.png", pngBuf.Bytes())
+	if resp.StatusCode != 201 || out["url"] == "" {
+		t.Fatalf("upload failed: %d %v", resp.StatusCode, out)
+	}
+	get, err := http.Get(ts.URL + out["url"])
+	if err != nil || get.StatusCode != 200 {
+		t.Fatalf("uploaded file not served: %v %v", err, get.StatusCode)
+	}
+	get.Body.Close()
+
+	// Non-images are refused even with an image file name.
+	resp, _ = send("evil.png", []byte("<script>alert(1)</script>"))
+	if resp.StatusCode != 400 {
+		t.Fatalf("non-image should be rejected, got %d", resp.StatusCode)
+	}
+	// The upload directory is not listable.
+	list, _ := http.Get(ts.URL + "/uploads/")
+	if list.StatusCode == 200 {
+		t.Fatal("upload directory should not be listable")
+	}
+	list.Body.Close()
+}
