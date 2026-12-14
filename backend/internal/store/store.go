@@ -48,17 +48,17 @@ type Listing struct {
 }
 
 type Order struct {
-	ID           int64     `json:"id"`
-	ListingID    int64     `json:"listingId"`
-	ListingTitle string    `json:"listingTitle"`
-	ListingPrice int       `json:"listingPrice"`
-	ListingImage string    `json:"listingImage"`
-	BuyerID      int64     `json:"buyerId"`
-	BuyerName    string    `json:"buyerName"`
-	SellerID     int64     `json:"sellerId"`
-	SellerName   string    `json:"sellerName"`
-	Message      string    `json:"message"`
-	Status       string    `json:"status"`
+	ID           int64  `json:"id"`
+	ListingID    int64  `json:"listingId"`
+	ListingTitle string `json:"listingTitle"`
+	ListingPrice int    `json:"listingPrice"`
+	ListingImage string `json:"listingImage"`
+	BuyerID      int64  `json:"buyerId"`
+	BuyerName    string `json:"buyerName"`
+	SellerID     int64  `json:"sellerId"`
+	SellerName   string `json:"sellerName"`
+	Message      string `json:"message"`
+	Status       string `json:"status"`
 	// Contact is the other party's email; it is only filled in once the order is accepted.
 	Contact   string    `json:"contact,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
