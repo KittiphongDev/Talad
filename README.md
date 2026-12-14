@@ -15,6 +15,8 @@ A full-stack web app where people post items for sale, browse and search listing
 - Search by keyword, filter by category and price range, sort by newest or price, paginated
 - Buy flow: a buyer sends a request with a message → the seller accepts or rejects → on accept the item is marked sold, every other pending request is rejected, and both sides see each other's contact email
 - The accept step runs in one database transaction with row locks, so two accepts for the same item can never both succeed (covered by a concurrency test)
+- Per-IP rate limits (token bucket) on log in, sign up, posting and uploads; over the limit returns 429 with Retry-After
+- One JSON log line per request with a request ID (also sent back as X-Request-ID), status, duration and user
 - Thai UI, responsive down to phone width
 
 ## Project layout
@@ -124,6 +126,7 @@ They cover auth, ownership checks, validation, search/filter/sort/pagination, th
 | `JWT_SECRET` | insecure dev value (warns) | Set this in any real deployment |
 | `PORT` | `8080` | |
 | `STATIC_DIR` | empty | Path to `frontend/dist` to serve the app from Go |
+| `TRUST_PROXY` | empty | Set to `1` behind a proxy (Vercel) so rate limits use the client IP from X-Forwarded-For |
 
 ## Deployment
 

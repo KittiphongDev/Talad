@@ -67,6 +67,7 @@ const thaiErrors: Record<string, string> = {
   'image must be an uploaded file or an https link': 'รูปต้องอัปโหลดจากเครื่อง หรือเป็นลิงก์ https',
   'invalid JSON body': 'ข้อมูลที่ส่งไม่ถูกต้อง ลองรีเฟรชหน้าแล้วทำใหม่',
   'login required': 'เข้าสู่ระบบก่อนนะ',
+  'too many requests, try again shortly': 'ทำรายการถี่เกินไป รอสักครู่แล้วลองใหม่',
   'message is too long (max 500 characters)': 'ข้อความยาวเกินไป (ไม่เกิน 500 ตัวอักษร)',
   'not found': 'ไม่พบรายการนี้ อาจถูกลบไปแล้ว',
   'only JPG, PNG, WEBP or GIF images are allowed': 'ใช้ได้เฉพาะรูป JPG, PNG, WEBP หรือ GIF',

@@ -14,6 +14,7 @@ import (
 	"github.com/KittiphongDev/talad/backend/internal/api"
 	"github.com/KittiphongDev/talad/backend/internal/auth"
 	"github.com/KittiphongDev/talad/backend/internal/db"
+	"github.com/KittiphongDev/talad/backend/internal/ratelimit"
 	"github.com/KittiphongDev/talad/backend/internal/store"
 )
 
@@ -25,7 +26,8 @@ func env(key, fallback string) string {
 }
 
 func main() {
-	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	// JSON logs: one object per line, which Vercel's log viewer can search and filter.
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -47,11 +49,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	limits := api.DefaultLimits()
+	stopCleanup := make(chan struct{})
+	defer close(stopCleanup)
+	for _, l := range []*ratelimit.Limiter{limits.Auth, limits.Write, limits.Uploads} {
+		go l.Cleanup(10*time.Minute, stopCleanup)
+	}
+
 	srv := &api.Server{
-		Store:     store.New(pool),
-		Tokens:    auth.Tokens{Secret: []byte(secret), TTL: 7 * 24 * time.Hour},
-		StaticDir: os.Getenv("STATIC_DIR"),
-		Log:       log,
+		Store:      store.New(pool),
+		Tokens:     auth.Tokens{Secret: []byte(secret), TTL: 7 * 24 * time.Hour},
+		StaticDir:  os.Getenv("STATIC_DIR"),
+		Log:        log,
+		Limits:     limits,
+		TrustProxy: os.Getenv("TRUST_PROXY") == "1",
 	}
 	httpSrv := &http.Server{
 		Addr:              ":" + env("PORT", "8080"),

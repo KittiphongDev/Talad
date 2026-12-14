@@ -21,6 +21,7 @@ import (
 	"github.com/KittiphongDev/talad/backend/internal/api"
 	"github.com/KittiphongDev/talad/backend/internal/auth"
 	"github.com/KittiphongDev/talad/backend/internal/db"
+	"github.com/KittiphongDev/talad/backend/internal/ratelimit"
 	"github.com/KittiphongDev/talad/backend/internal/store"
 )
 
@@ -28,6 +29,12 @@ import (
 // Every test starts from empty tables.
 
 func newServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return newServerWith(t, func(*api.Server) {})
+}
+
+// newServerWith lets a test adjust the server (limits, logger) before it starts.
+func newServerWith(t *testing.T, configure func(*api.Server)) *httptest.Server {
 	t.Helper()
 	url := os.Getenv("TEST_DATABASE_URL")
 	if url == "" {
@@ -50,6 +57,7 @@ func newServer(t *testing.T) *httptest.Server {
 		Tokens: auth.Tokens{Secret: []byte("test-secret"), TTL: time.Hour},
 		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	configure(srv)
 	ts := httptest.NewServer(srv.Routes())
 	t.Cleanup(ts.Close)
 	return ts
@@ -418,4 +426,79 @@ func TestUpload(t *testing.T) {
 		t.Fatal("uploads should not be listable")
 	}
 	list.Body.Close()
+}
+
+func TestLoginIsRateLimited(t *testing.T) {
+	ts := newServerWith(t, func(s *api.Server) {
+		s.Limits = &api.Limits{Auth: ratelimit.New(1, 3)}
+	})
+	register(t, ts.URL, "mint@example.com", "Mint") // uses one of the three
+
+	c := &client{t: t, base: ts.URL}
+	wrong := map[string]string{"email": "mint@example.com", "password": "guess-1234"}
+	c.do("POST", "/api/auth/login", wrong, 401, nil)
+	c.do("POST", "/api/auth/login", wrong, 401, nil)
+
+	body, _ := json.Marshal(wrong)
+	resp, err := http.Post(ts.URL+"/api/auth/login", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", resp.StatusCode)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Fatal("429 should say when to retry")
+	}
+
+	// Other endpoints are not affected.
+	c.do("GET", "/api/listings", nil, 200, nil)
+}
+
+func TestAccessLog(t *testing.T) {
+	var buf safeBuffer
+	ts := newServerWith(t, func(s *api.Server) {
+		s.Log = slog.New(slog.NewJSONHandler(&buf, nil))
+	})
+	seller := register(t, ts.URL, "beam@example.com", "Beam")
+	seller.do("GET", "/api/me", nil, 200, nil)
+
+	var last map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("log line is not JSON: %s", line)
+		}
+		if entry["path"] == "/api/me" {
+			last = entry
+		}
+	}
+	if last == nil {
+		t.Fatal("no log line for /api/me")
+	}
+	if last["status"] != float64(200) || last["method"] != "GET" || last["request_id"] == "" {
+		t.Fatalf("unexpected log line: %v", last)
+	}
+	if _, ok := last["user_id"]; !ok {
+		t.Fatalf("log line should name the user: %v", last)
+	}
+}
+
+// safeBuffer is a bytes.Buffer the server goroutines can write to while the test reads it.
+type safeBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *safeBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *safeBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
 }

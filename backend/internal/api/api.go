@@ -20,6 +20,9 @@ type Server struct {
 	Tokens    auth.Tokens
 	StaticDir string // optional: built frontend to serve at /
 	Log       *slog.Logger
+
+	Limits     *Limits // nil: no rate limits
+	TrustProxy bool    // read the client IP from X-Forwarded-For (set behind Vercel)
 }
 
 // Categories is the fixed list of listing categories the UI offers.
@@ -29,6 +32,10 @@ var Conditions = []string{"new", "like_new", "good", "fair"}
 
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
+	lim := s.Limits
+	if lim == nil {
+		lim = &Limits{}
+	}
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -37,31 +44,31 @@ func (s *Server) Routes() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"categories": Categories, "conditions": Conditions})
 	})
 
-	mux.HandleFunc("POST /api/auth/register", s.register)
-	mux.HandleFunc("POST /api/auth/login", s.login)
+	mux.HandleFunc("POST /api/auth/register", s.limit(lim.Auth, s.register))
+	mux.HandleFunc("POST /api/auth/login", s.limit(lim.Auth, s.login))
 	mux.HandleFunc("GET /api/me", s.requireUser(s.me))
 
 	mux.HandleFunc("GET /api/listings", s.listListings)
 	mux.HandleFunc("GET /api/listings/{id}", s.getListing)
-	mux.HandleFunc("POST /api/listings", s.requireUser(s.createListing))
+	mux.HandleFunc("POST /api/listings", s.limit(lim.Write, s.requireUser(s.createListing)))
 	mux.HandleFunc("PUT /api/listings/{id}", s.requireUser(s.updateListing))
 	mux.HandleFunc("DELETE /api/listings/{id}", s.requireUser(s.deleteListing))
 	mux.HandleFunc("GET /api/me/listings", s.requireUser(s.myListings))
 
-	mux.HandleFunc("POST /api/listings/{id}/orders", s.requireUser(s.createOrder))
+	mux.HandleFunc("POST /api/listings/{id}/orders", s.limit(lim.Write, s.requireUser(s.createOrder)))
 	mux.HandleFunc("GET /api/orders/incoming", s.requireUser(s.incomingOrders))
 	mux.HandleFunc("GET /api/orders/outgoing", s.requireUser(s.outgoingOrders))
 	mux.HandleFunc("POST /api/orders/{id}/accept", s.requireUser(s.acceptOrder))
 	mux.HandleFunc("POST /api/orders/{id}/reject", s.requireUser(s.rejectOrder))
 	mux.HandleFunc("POST /api/orders/{id}/cancel", s.requireUser(s.cancelOrder))
 
-	mux.HandleFunc("POST /api/uploads", s.requireUser(s.upload))
+	mux.HandleFunc("POST /api/uploads", s.limit(lim.Uploads, s.requireUser(s.upload)))
 	mux.HandleFunc("GET /uploads/{name}", s.serveImage)
 
 	if s.StaticDir != "" {
 		mux.Handle("GET /", spaHandler(s.StaticDir))
 	}
-	return s.recoverer(mux)
+	return s.accessLog(s.recoverer(mux))
 }
 
 // spaHandler serves the built React app and falls back to index.html for client-side routes.
@@ -97,6 +104,7 @@ func (s *Server) requireUser(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "session expired, please log in again")
 			return
 		}
+		info(r).userID = id
 		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
 	}
 }
@@ -105,7 +113,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
-				s.Log.Error("panic", "path", r.URL.Path, "err", v)
+				s.Log.Error("panic", "request_id", info(r).id, "path", r.URL.Path, "err", v)
 				writeError(w, http.StatusInternalServerError, "internal error")
 			}
 		}()
