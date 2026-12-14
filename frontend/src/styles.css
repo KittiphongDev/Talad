@@ -336,3 +336,25 @@ textarea { resize: vertical; }
   .tabbar-icon { position: relative; display: inline-flex; }
   .tabbar-icon .badge { position: absolute; top: -6px; right: -12px; }
 }
+
+/* ---------- chat ---------- */
+.chat { width: min(520px, calc(100% - 24px)); height: min(640px, calc(100dvh - 48px)); display: none; flex-direction: column; }
+.chat[open] { display: flex; }
+.chat-head { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.chat-head > div { flex: 1; min-width: 0; }
+.chat-head p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-link { font-size: 0.78rem; padding: 2px 10px; border-radius: 12px; background: var(--sunken); color: var(--text-2); white-space: nowrap; }
+.chat-link-live { background: var(--brand-tint); color: var(--brand-dark); }
+.chat-close { border: 0; background: none; cursor: pointer; color: var(--text-2); width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; }
+.chat-close:hover { background: var(--sunken); color: var(--text); }
+.chat-list { flex: 1; overflow-y: auto; list-style: none; margin: 0; padding: 16px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
+.chat-empty { text-align: center; margin: auto; font-size: 0.95rem; }
+.bubble { max-width: 78%; align-self: flex-start; background: var(--surface); border: 1px solid var(--line); border-radius: 14px 14px 14px 4px; padding: 8px 12px; }
+.bubble p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble time { display: block; font-size: 0.72rem; color: var(--text-2); margin-top: 2px; text-align: right; }
+.bubble-me { align-self: flex-end; background: var(--brand); border-color: var(--brand); color: #fff; border-radius: 14px 14px 4px 14px; }
+.bubble-me time { color: rgba(255, 255, 255, 0.75); }
+.chat-error { padding: 0 16px; }
+.chat-form { display: flex; gap: 8px; padding: 12px; border-top: 1px solid var(--line); align-items: flex-end; }
+.chat-form textarea { resize: none; max-height: 120px; }
+.chat-form .btn { flex: none; width: 48px; padding: 0; }

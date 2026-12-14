@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/KittiphongDev/talad/backend/internal/api"
 	"github.com/KittiphongDev/talad/backend/internal/auth"
+	"github.com/KittiphongDev/talad/backend/internal/chat"
 	"github.com/KittiphongDev/talad/backend/internal/db"
 	"github.com/KittiphongDev/talad/backend/internal/ratelimit"
 	"github.com/KittiphongDev/talad/backend/internal/store"
@@ -52,7 +54,7 @@ func main() {
 	limits := api.DefaultLimits()
 	stopCleanup := make(chan struct{})
 	defer close(stopCleanup)
-	for _, l := range []*ratelimit.Limiter{limits.Auth, limits.Write, limits.Uploads} {
+	for _, l := range []*ratelimit.Limiter{limits.Auth, limits.Write, limits.Uploads, limits.Chat} {
 		go l.Cleanup(10*time.Minute, stopCleanup)
 	}
 
@@ -64,6 +66,10 @@ func main() {
 		Limits:     limits,
 		TrustProxy: os.Getenv("TRUST_PROXY") == "1",
 		CronSecret: os.Getenv("CRON_SECRET"),
+		Chat:       chat.NewHub(pool, log),
+	}
+	if origins := os.Getenv("WS_ORIGINS"); origins != "" {
+		srv.WSOrigins = strings.Split(origins, ",")
 	}
 
 	// Self-hosted (Docker): expire stale purchase requests from a background

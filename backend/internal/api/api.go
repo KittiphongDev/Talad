@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/KittiphongDev/talad/backend/internal/auth"
+	"github.com/KittiphongDev/talad/backend/internal/chat"
 	"github.com/KittiphongDev/talad/backend/internal/store"
 )
 
@@ -24,6 +25,9 @@ type Server struct {
 	Limits     *Limits // nil: no rate limits
 	TrustProxy bool    // read the client IP from X-Forwarded-For (set behind Vercel)
 	CronSecret string  // bearer token Vercel Cron sends; empty disables /api/cron/*
+
+	Chat      *chat.Hub // live chat delivery; nil disables the WebSocket (REST still works)
+	WSOrigins []string  // extra origins allowed to open a WebSocket (dev server)
 }
 
 // Categories is the fixed list of listing categories the UI offers.
@@ -64,6 +68,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/orders/{id}/cancel", s.requireUser(s.cancelOrder))
 
 	mux.HandleFunc("GET /api/cron/expire-orders", s.expireOrders)
+
+	mux.HandleFunc("GET /api/orders/{id}/messages", s.requireUser(s.listMessages))
+	mux.HandleFunc("POST /api/orders/{id}/messages", s.limit(lim.Chat, s.requireUser(s.postMessage)))
+	mux.HandleFunc("GET /api/orders/{id}/ws", s.chatSocket)
 
 	mux.HandleFunc("POST /api/uploads", s.limit(lim.Uploads, s.requireUser(s.upload)))
 	mux.HandleFunc("GET /uploads/{name}", s.serveImage)

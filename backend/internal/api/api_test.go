@@ -15,12 +15,17 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+
 	"github.com/KittiphongDev/talad/backend/internal/api"
 	"github.com/KittiphongDev/talad/backend/internal/auth"
+	"github.com/KittiphongDev/talad/backend/internal/chat"
 	"github.com/KittiphongDev/talad/backend/internal/db"
 	"github.com/KittiphongDev/talad/backend/internal/ratelimit"
 	"github.com/KittiphongDev/talad/backend/internal/store"
@@ -47,7 +52,7 @@ func newServerWith(t *testing.T, configure func(*api.Server)) *httptest.Server {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS images, orders, listings, users CASCADE`); err != nil {
+	if _, err := pool.Exec(ctx, `DROP TABLE IF EXISTS messages, images, orders, listings, users CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Migrate(ctx, pool); err != nil {
@@ -58,6 +63,7 @@ func newServerWith(t *testing.T, configure func(*api.Server)) *httptest.Server {
 		Tokens: auth.Tokens{Secret: []byte("test-secret"), TTL: time.Hour},
 		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	srv.Chat = chat.NewHub(pool, srv.Log)
 	configure(srv)
 	ts := httptest.NewServer(srv.Routes())
 	t.Cleanup(ts.Close)
@@ -685,5 +691,132 @@ func TestMigrateTwiceAtOnce(t *testing.T) {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// chatSetup makes a seller, a buyer with a purchase request, and an outsider.
+func chatSetup(t *testing.T, ts *httptest.Server) (seller, buyer, outsider *client, order store.Order) {
+	t.Helper()
+	seller = register(t, ts.URL, "mint@example.com", "Mint")
+	buyer = register(t, ts.URL, "beam@example.com", "Beam")
+	outsider = register(t, ts.URL, "nok@example.com", "Nok")
+	var listing store.Listing
+	seller.do("POST", "/api/listings", sampleListing("กีตาร์โปร่ง", 1500), 201, &listing)
+	buyer.do("POST", fmt.Sprintf("/api/listings/%d/orders", listing.ID), map[string]string{"message": "สนใจครับ"}, 201, &order)
+	return
+}
+
+func TestChatOverREST(t *testing.T) {
+	ts := newServer(t)
+	seller, buyer, outsider, order := chatSetup(t, ts)
+	path := fmt.Sprintf("/api/orders/%d/messages", order.ID)
+
+	var first, second store.Message
+	buyer.do("POST", path, map[string]string{"body": "ยังอยู่ไหมครับ"}, 201, &first)
+	seller.do("POST", path, map[string]string{"body": "  อยู่ครับ นัดได้เลย  "}, 201, &second)
+	buyer.do("POST", path, map[string]string{"body": "   "}, 400, nil)
+	buyer.do("POST", path, map[string]string{"body": strings.Repeat("ก", 1001)}, 400, nil)
+
+	var history []store.Message
+	seller.do("GET", path, nil, 200, &history)
+	if len(history) != 2 || history[0].Body != "ยังอยู่ไหมครับ" || history[1].Body != "อยู่ครับ นัดได้เลย" || history[1].SenderName != "Mint" {
+		t.Fatalf("history = %+v", history)
+	}
+	var newer []store.Message
+	buyer.do("GET", fmt.Sprintf("%s?after=%d", path, first.ID), nil, 200, &newer)
+	if len(newer) != 1 || newer[0].ID != second.ID {
+		t.Fatalf("after=%d → %+v", first.ID, newer)
+	}
+	// Someone outside the deal can't read or write.
+	outsider.do("GET", path, nil, 404, nil)
+	outsider.do("POST", path, map[string]string{"body": "สวัสดี"}, 404, nil)
+}
+
+func dialChat(t *testing.T, ts *httptest.Server, c *client, orderID, after int64) (*websocket.Conn, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := fmt.Sprintf("ws%s/api/orders/%d/ws?after=%d", strings.TrimPrefix(ts.URL, "http"), orderID, after)
+	conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{Subprotocols: []string{"talad", c.token}})
+	return conn, err
+}
+
+func readMessage(t *testing.T, conn *websocket.Conn) store.Message {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var m store.Message
+	if err := wsjson.Read(ctx, conn, &m); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return m
+}
+
+func TestChatOverWebSocket(t *testing.T) {
+	ts := newServer(t)
+	seller, buyer, outsider, order := chatSetup(t, ts)
+	path := fmt.Sprintf("/api/orders/%d/messages", order.ID)
+	var old store.Message
+	buyer.do("POST", path, map[string]string{"body": "ข้อความก่อนเชื่อมต่อ"}, 201, &old)
+
+	buyerWS, err := dialChat(t, ts, buyer, order.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buyerWS.CloseNow()
+	if got := readMessage(t, buyerWS); got.ID != old.ID {
+		t.Fatalf("history first: got %+v", got)
+	}
+	sellerWS, err := dialChat(t, ts, seller, order.ID, old.ID) // already has the old one
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sellerWS.CloseNow()
+
+	// The buyer types on the socket; both sides see it live.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := wsjson.Write(ctx, buyerWS, map[string]string{"body": "ลดได้ไหมครับ"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, conn := range map[string]*websocket.Conn{"seller": sellerWS, "buyer": buyerWS} {
+		if got := readMessage(t, conn); got.Body != "ลดได้ไหมครับ" || got.SenderName != "Beam" {
+			t.Fatalf("%s got %+v", name, got)
+		}
+	}
+	// A message sent over REST (another server copy, or the polling fallback) arrives too.
+	seller.do("POST", path, map[string]string{"body": "1400 ได้ครับ"}, 201, nil)
+	if got := readMessage(t, buyerWS); got.Body != "1400 ได้ครับ" {
+		t.Fatalf("buyer got %+v", got)
+	}
+
+	// No token, or not part of the deal: refused.
+	if _, err := dialChat(t, ts, &client{token: "not-a-token"}, order.ID, 0); err == nil {
+		t.Fatal("bad token should be refused")
+	}
+	if _, err := dialChat(t, ts, outsider, order.ID, 0); err == nil {
+		t.Fatal("outsider should be refused")
+	}
+
+	// When everyone leaves, the LISTEN connection is closed again.
+	buyerWS.Close(websocket.StatusNormalClosure, "")
+	sellerWS.Close(websocket.StatusNormalClosure, "")
+	pool, err := db.Connect(context.Background(), os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var listening int
+		_ = pool.QueryRow(context.Background(),
+			`SELECT count(*) FROM pg_stat_activity WHERE query = 'LISTEN talad_chat' AND datname = current_database()`).Scan(&listening)
+		if listening == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d LISTEN connection(s) still open after everyone left", listening)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

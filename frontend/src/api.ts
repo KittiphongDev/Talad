@@ -67,6 +67,8 @@ const thaiErrors: Record<string, string> = {
   'image must be an uploaded file or an https link': 'รูปต้องอัปโหลดจากเครื่อง หรือเป็นลิงก์ https',
   'invalid JSON body': 'ข้อมูลที่ส่งไม่ถูกต้อง ลองรีเฟรชหน้าแล้วทำใหม่',
   'login required': 'เข้าสู่ระบบก่อนนะ',
+  'message is empty': 'พิมพ์ข้อความก่อนส่ง',
+  'message is too long': 'ข้อความยาวเกิน 1,000 ตัวอักษร',
   'image dimensions are too large': 'รูปใหญ่เกินไป ลองย่อรูปก่อนอัปโหลด',
   'could not read this image': 'เปิดไฟล์รูปนี้ไม่ได้ ลองใช้รูปอื่น',
   'too many requests, try again shortly': 'ทำรายการถี่เกินไป รอสักครู่แล้วลองใหม่',
@@ -90,6 +92,15 @@ const thaiErrors: Record<string, string> = {
   'you already sent a request for this item': 'คุณส่งคำขอซื้อชิ้นนี้ไปแล้ว',
   'you are not allowed to do this': 'คุณไม่มีสิทธิ์ทำรายการนี้',
   "you can't buy your own item": 'ซื้อของตัวเองไม่ได้',
+}
+
+export type ChatMessage = {
+  id: number
+  orderId: number
+  senderId: number
+  senderName: string
+  body: string
+  createdAt: string
 }
 
 export class ApiError extends Error {
@@ -139,6 +150,9 @@ export const api = {
   outgoing: () => request<Order[]>('GET', '/api/orders/outgoing'),
   orderAction: (id: number, action: 'accept' | 'reject' | 'cancel') =>
     request<Order>('POST', `/api/orders/${id}/${action}`),
+
+  messages: (orderId: number, after: number) => request<ChatMessage[]>('GET', `/api/orders/${orderId}/messages?after=${after}`),
+  sendMessage: (orderId: number, body: string) => request<ChatMessage>('POST', `/api/orders/${orderId}/messages`, { body }),
 
   upload: (file: File) => {
     const fd = new FormData()

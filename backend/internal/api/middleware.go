@@ -20,6 +20,7 @@ type Limits struct {
 	Auth    *ratelimit.Limiter // log in and sign up: guards against password guessing
 	Write   *ratelimit.Limiter // new listings and purchase requests: guards against spam
 	Uploads *ratelimit.Limiter // photo uploads: the most expensive requests
+	Chat    *ratelimit.Limiter // chat messages: generous, just stops flooding
 }
 
 // DefaultLimits are what the live site uses.
@@ -28,6 +29,7 @@ func DefaultLimits() *Limits {
 		Auth:    ratelimit.New(10, 5),
 		Write:   ratelimit.New(20, 10),
 		Uploads: ratelimit.New(20, 10),
+		Chat:    ratelimit.New(60, 20),
 	}
 }
 

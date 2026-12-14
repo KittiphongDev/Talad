@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Mail } from 'lucide-react'
+import { Mail, MessageCircle } from 'lucide-react'
 import { api, baht, ORDERS_CHANGED, orderStatus, timeAgo, type Order } from '../api'
 import { useToast } from '../toast'
 import { useConfirm, type ConfirmOptions } from '../confirm'
 import { ItemImage } from '../components/ListingCard'
+import Chat from '../components/Chat'
+import { useAuth } from '../auth'
 
 type Tab = 'incoming' | 'outgoing'
 
@@ -19,6 +21,8 @@ export default function Orders() {
   const [busyId, setBusyId] = useState<number | null>(null)
   const notify = useToast()
   const confirm = useConfirm()
+  const { user } = useAuth()
+  const [chatWith, setChatWith] = useState<Order | null>(null)
 
   const load = useCallback(() => {
     setError('')
@@ -145,9 +149,9 @@ export default function Orders() {
                     : 'ผู้ขายตอบรับแล้ว ส่งอีเมลไปนัดวันและที่รับของได้เลย'}
                 </p>
               )}
-              {o.status === 'pending' && (
-                <div className="order-actions">
-                  {tab === 'incoming' ? (
+              <div className="order-actions">
+                {o.status === 'pending' &&
+                  (tab === 'incoming' ? (
                     <>
                       <button className="btn btn-primary" disabled={busyId === o.id} onClick={() => act(o, 'accept')}>
                         ตกลงขาย
@@ -160,13 +164,17 @@ export default function Orders() {
                     <button className="btn btn-secondary" disabled={busyId === o.id} onClick={() => act(o, 'cancel')}>
                       ยกเลิกคำขอ
                     </button>
-                  )}
-                </div>
-              )}
+                  ))}
+                <button className="btn btn-secondary" onClick={() => setChatWith(o)}>
+                  <MessageCircle size={18} aria-hidden />
+                  แชท
+                </button>
+              </div>
             </div>
           </li>
         ))}
       </ul>
+      {chatWith && user && <Chat order={chatWith} me={user.id} onClose={() => setChatWith(null)} />}
     </>
   )
 }
