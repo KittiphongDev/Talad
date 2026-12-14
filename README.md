@@ -2,6 +2,8 @@
 
 A full-stack web app where people post items for sale, browse and search listings, and send purchase requests that the seller can accept or reject.
 
+**Live demo:** [talad-bice.vercel.app](https://talad-bice.vercel.app)
+
 **Stack:** Go (net/http, pgx) · PostgreSQL · React + TypeScript (Vite) · JWT auth · GitHub Actions CI
 
 ![Home](docs/home.png)
@@ -122,3 +124,7 @@ They cover auth, ownership checks, validation, search/filter/sort/pagination, th
 | `JWT_SECRET` | insecure dev value (warns) | Set this in any real deployment |
 | `PORT` | `8080` | |
 | `STATIC_DIR` | empty | Path to `frontend/dist` to serve the app from Go |
+
+## Deployment
+
+The live demo runs on Vercel as two services from one repository ([`vercel.json`](vercel.json)): the Vite build of `frontend/` serves the pages, and `backend/` runs as a Go function that receives `/api/*` and `/uploads/*`. The database is PostgreSQL on Neon. The project needs two environment variables, `DATABASE_URL` and `JWT_SECRET`; the schema is applied when the server starts.
