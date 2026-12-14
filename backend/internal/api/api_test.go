@@ -415,6 +415,22 @@ func TestUpload(t *testing.T) {
 		t.Fatalf("content type = %q, want image/png", ct)
 	}
 	again.Body.Close()
+	// The thumbnail is a JPEG made at upload time.
+	thumb, _ := http.Get(ts.URL + out["url"] + "?size=thumb")
+	thumbBody, _ := io.ReadAll(thumb.Body)
+	thumb.Body.Close()
+	if thumb.StatusCode != 200 || thumb.Header.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("thumbnail: %d %q", thumb.StatusCode, thumb.Header.Get("Content-Type"))
+	}
+	if _, format, err := image.DecodeConfig(bytes.NewReader(thumbBody)); err != nil || format != "jpeg" {
+		t.Fatalf("thumbnail is not a JPEG: %v %s", err, format)
+	}
+	// A file that claims to be a PNG but has broken pixel data is refused.
+	broken := append([]byte{}, pngBuf.Bytes()[:40]...)
+	resp, _ = send("broken.png", broken)
+	if resp.StatusCode != 400 {
+		t.Fatalf("broken image should be rejected, got %d", resp.StatusCode)
+	}
 	missing, _ := http.Get(ts.URL + "/uploads/doesnotexist.png")
 	if missing.StatusCode != 404 {
 		t.Fatalf("missing image should be 404, got %d", missing.StatusCode)
@@ -501,4 +517,38 @@ func (b *safeBuffer) Bytes() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]byte(nil), b.buf.Bytes()...)
+}
+
+func TestOldPhotoGetsThumbnailOnFirstRequest(t *testing.T) {
+	ts := newServer(t)
+	pool, err := db.Connect(context.Background(), os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	// A photo saved the old way, without a thumbnail.
+	img := image.NewRGBA(image.Rect(0, 0, 900, 600))
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO images (name, content_type, data) VALUES ('old.png', 'image/png', $1)`, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Get(ts.URL + "/uploads/old.png?size=thumb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(body))
+	if resp.StatusCode != 200 || err != nil || cfg.Width != 400 || cfg.Height != 266 {
+		t.Fatalf("thumbnail: status %d, %v, %dx%d", resp.StatusCode, err, cfg.Width, cfg.Height)
+	}
+	var stored bool
+	_ = pool.QueryRow(context.Background(), `SELECT thumb IS NOT NULL FROM images WHERE name = 'old.png'`).Scan(&stored)
+	if !stored {
+		t.Fatal("thumbnail should be saved for next time")
+	}
 }

@@ -47,3 +47,7 @@ CREATE TABLE IF NOT EXISTS images (
     uploader_id  BIGINT      REFERENCES users(id) ON DELETE SET NULL,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- A small JPEG preview for listing grids. Photos uploaded before thumbnails
+-- existed have none; it is made the first time someone asks for it.
+ALTER TABLE images ADD COLUMN IF NOT EXISTS thumb BYTEA;

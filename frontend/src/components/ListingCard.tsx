@@ -4,8 +4,11 @@ import { categoryIcons } from './categoryIcons'
 import { baht, conditions, timeAgo, type Listing } from '../api'
 
 // Listings without a photo show their category's icon so the grid still scans by kind of item.
-export function ItemImage({ src, alt, category, className }: { src: string; alt: string; category?: string; className?: string }) {
-  if (src) return <img src={src} alt={alt} className={className} loading="lazy" />
+// Uploaded photos have a small JPEG preview; grids use it instead of the full photo.
+const thumbOf = (src: string) => (src.startsWith('/uploads/') ? `${src}?size=thumb` : src)
+
+export function ItemImage({ src, alt, category, className, thumb }: { src: string; alt: string; category?: string; className?: string; thumb?: boolean }) {
+  if (src) return <img src={thumb ? thumbOf(src) : src} alt={alt} className={className} loading="lazy" decoding="async" />
   const Icon = (category && categoryIcons[category]) || ImageOff
   return (
     <div className={`img-placeholder ${className ?? ''}`} role="img" aria-label={`${alt} (ไม่มีรูป)`}>
@@ -24,7 +27,7 @@ export default function ListingCard({ item }: { item: Listing }) {
   return (
     <Link to={`/listing/${item.id}`} className={`card ${sold ? 'card-sold' : ''}`}>
       <div className="card-photo">
-        <ItemImage src={item.imageUrl} alt={item.title} category={item.category} />
+        <ItemImage src={item.imageUrl} alt={item.title} category={item.category} thumb />
         {sold && <span className="sold-badge">ขายแล้ว</span>}
       </div>
       <div className="card-body">

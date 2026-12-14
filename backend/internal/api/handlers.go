@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/KittiphongDev/talad/backend/internal/auth"
+	"github.com/KittiphongDev/talad/backend/internal/imaging"
 	"github.com/KittiphongDev/talad/backend/internal/store"
 )
 
@@ -338,19 +339,32 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "only JPG, PNG, WEBP or GIF images are allowed")
 		return
 	}
+	thumb, err := imaging.Thumbnail(data, imaging.ThumbSize)
+	if errors.Is(err, imaging.ErrTooLarge) {
+		writeError(w, http.StatusBadRequest, "image dimensions are too large")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "could not read this image")
+		return
+	}
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	name := hex.EncodeToString(b) + ext
-	if err := s.Store.SaveImage(r.Context(), name, contentType, data, userID(r)); err != nil {
+	if err := s.Store.SaveImage(r.Context(), name, contentType, data, thumb, userID(r)); err != nil {
 		s.storeError(w, err, "")
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"url": "/uploads/" + name})
 }
 
-// serveImage returns an uploaded photo. Names are random and never reused, so the
-// response can be cached forever.
+// serveImage returns an uploaded photo, or its thumbnail with ?size=thumb. Names
+// are random and never reused, so the response can be cached forever.
 func (s *Server) serveImage(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("size") == "thumb" {
+		s.serveThumb(w, r)
+		return
+	}
 	contentType, data, err := s.Store.Image(r.Context(), r.PathValue("name"))
 	if errors.Is(err, store.ErrNotFound) {
 		http.NotFound(w, r)
@@ -365,4 +379,33 @@ func (s *Server) serveImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(data)
+}
+
+func (s *Server) serveThumb(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	thumb, original, err := s.Store.Thumb(r.Context(), name)
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.storeError(w, err, "")
+		return
+	}
+	if thumb == nil {
+		// Uploaded before thumbnails existed: make one now and keep it.
+		if thumb, err = imaging.Thumbnail(original, imaging.ThumbSize); err != nil {
+			s.Log.Warn("thumbnail", "image", name, "err", err)
+			http.Redirect(w, r, "/uploads/"+name, http.StatusFound) // fall back to the full photo
+			return
+		}
+		if err := s.Store.SetThumb(r.Context(), name, thumb); err != nil {
+			s.Log.Warn("save thumbnail", "image", name, "err", err)
+		}
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Content-Length", strconv.Itoa(len(thumb)))
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(thumb)
 }

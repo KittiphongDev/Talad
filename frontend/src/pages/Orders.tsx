@@ -119,7 +119,7 @@ export default function Orders() {
         {orders?.map((o) => (
           <li key={o.id} className="order">
             <Link to={`/listing/${o.listingId}`} className="order-thumb" tabIndex={-1} aria-hidden>
-              <ItemImage src={o.listingImage} alt="" />
+              <ItemImage src={o.listingImage} alt="" thumb />
             </Link>
             <div className="order-main">
               <div className="order-top">
