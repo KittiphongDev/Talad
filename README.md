@@ -11,12 +11,14 @@ A full-stack web app where people post items for sale, browse and search listing
 ## Features
 
 - Sign up / log in with email and password (bcrypt hashes, JWT access tokens)
-- Post, edit and delete listings with a photo upload (type-checked by file content, 4 MB limit, stored in PostgreSQL so the server needs no writable disk)
-- Search by keyword, filter by category and price range, sort by newest or price, paginated
+- Post, edit and delete listings with a photo upload (type-checked by file content, 4 MB limit, stored in PostgreSQL so the server needs no writable disk); a 400 px JPEG thumbnail is made on upload, turned upright from the photo's EXIF orientation, and used in the grids
+- Search that works for Thai (no spaces between words) and tolerates typos ("keychorn" finds Keychron), using Postgres trigrams with GIN indexes; results sort by relevance, newest or price
 - Buy flow: a buyer sends a request with a message → the seller accepts or rejects → on accept the item is marked sold, every other pending request is rejected, and both sides see each other's contact email
 - The accept step runs in one database transaction with row locks, so two accepts for the same item can never both succeed (covered by a concurrency test)
 - Per-IP rate limits (token bucket) on log in, sign up, posting and uploads; over the limit returns 429 with Retry-After
 - One JSON log line per request with a request ID (also sent back as X-Request-ID), status, duration and user
+- Real-time chat between the buyer and seller of each request over WebSocket. Messages are saved, then announced with Postgres NOTIFY, so they reach people connected to different server instances. Reconnects resume from the last message; if WebSockets are blocked, the chat polls instead
+- Purchase requests the seller doesn't answer within 3 days expire (a daily Vercel Cron job, or a background goroutine when self-hosted)
 - Thai UI, responsive down to phone width
 
 ## Project layout
@@ -25,7 +27,10 @@ A full-stack web app where people post items for sale, browse and search listing
 backend/
   cmd/server      HTTP server (serves the API, photos, and optionally the built frontend)
   cmd/seed        demo data
-  internal/api    routes, handlers, validation, integration tests
+  internal/api    routes, handlers, middleware, validation, integration tests
+  internal/chat   WebSocket fan-out hub over Postgres LISTEN/NOTIFY
+  internal/imaging thumbnails
+  internal/ratelimit token bucket
   internal/store  SQL queries and the order state machine
   internal/auth   password hashing and JWT
   internal/db     connection pool and schema
@@ -46,6 +51,11 @@ frontend/         React + TypeScript app (Vite)
 | POST | `/api/listings/{id}/orders` | ✓ | Send a purchase request |
 | GET | `/api/orders/incoming` · `/api/orders/outgoing` | ✓ | Requests received / sent |
 | POST | `/api/orders/{id}/accept` · `reject` · `cancel` | ✓ | Seller accepts/rejects, buyer cancels |
+| GET / POST | `/api/orders/{id}/messages?after=` | ✓ buyer or seller | Chat history / send |
+| GET | `/api/orders/{id}/ws?after=` | token as subprotocol | Live chat (WebSocket) |
+| POST | `/api/uploads` | ✓ | Upload a photo → URL |
+| GET | `/uploads/{name}[?size=thumb]` | | Photo or its thumbnail |
+| GET | `/api/cron/expire-orders` | `CRON_SECRET` | Expire stale requests |
 | POST | `/api/uploads` | ✓ | Upload an image (multipart field `image`) |
 
 ## Run it locally
@@ -127,6 +137,9 @@ They cover auth, ownership checks, validation, search/filter/sort/pagination, th
 | `PORT` | `8080` | |
 | `STATIC_DIR` | empty | Path to `frontend/dist` to serve the app from Go |
 | `TRUST_PROXY` | empty | Set to `1` behind a proxy (Vercel) so rate limits use the client IP from X-Forwarded-For |
+| `CRON_SECRET` | empty | Enables `/api/cron/expire-orders` for Vercel Cron |
+| `EXPIRE_EVERY` | empty | e.g. `1h`: expire stale requests from a background goroutine (self-hosting) |
+| `WS_ORIGINS` | empty | Extra origins allowed to open the chat WebSocket, e.g. `localhost:5173` for the Vite dev server |
 
 ## Deployment
 
