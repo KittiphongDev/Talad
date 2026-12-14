@@ -3,7 +3,11 @@
   "services": {
     "web": {
       "root": "frontend/",
-      "framework": "vite"
+      "framework": "vite",
+      "routes": [
+        { "handle": "filesystem" },
+        { "src": "/(.*)", "dest": "/index.html" }
+      ]
     },
     "api": {
       "root": "backend/",
@@ -13,8 +17,6 @@
   "rewrites": [
     { "source": "/api/(.*)", "destination": { "service": "api" } },
     { "source": "/uploads/(.*)", "destination": { "service": "api" } },
-    { "source": "/assets/(.*)", "destination": { "service": "web" } },
-    { "source": "/favicon.svg", "destination": { "service": "web" } },
-    { "source": "/(.*)", "destination": { "service": "web", "path": "/index.html" } }
+    { "source": "/(.*)", "destination": { "service": "web" } }
   ]
 }
