@@ -21,6 +21,14 @@ CREATE TABLE IF NOT EXISTS listings (
 );
 
 CREATE INDEX IF NOT EXISTS listings_status_created_idx ON listings (status, created_at DESC);
+
+-- Search. pg_trgm splits text into three-letter pieces, which works for Thai too
+-- (Thai has no spaces between words, so word-based full-text search can't split it).
+-- The GIN indexes make both substring matches (ILIKE '%คีย์บอร์ด%') and typo-tolerant
+-- matches (word_similarity) fast without scanning every listing.
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX IF NOT EXISTS listings_title_trgm_idx ON listings USING gin (title gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS listings_text_trgm_idx ON listings USING gin ((title || ' ' || description) gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS listings_seller_idx ON listings (seller_id);
 
 CREATE TABLE IF NOT EXISTS orders (

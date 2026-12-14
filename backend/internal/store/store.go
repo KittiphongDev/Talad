@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -193,7 +194,7 @@ type ListingFilter struct {
 	MaxPrice *int
 	SellerID int64
 	Status   string // "available" (default), "sold" or "all"
-	Sort     string // "new" (default), "price_asc", "price_desc"
+	Sort     string // "new" (default), "price_asc", "price_desc", "relevance" (needs Query)
 	Limit    int
 	Offset   int
 }
@@ -217,8 +218,16 @@ func (s *Store) Listings(ctx context.Context, f ListingFilter) (ListingPage, err
 	default:
 		add("l.status = $%d", "available")
 	}
-	if q := strings.TrimSpace(f.Query); q != "" {
-		add("(l.title ILIKE '%%' || $%[1]d || '%%' OR l.description ILIKE '%%' || $%[1]d || '%%')", q)
+	q := strings.TrimSpace(f.Query)
+	if q != "" {
+		// Exact substring anywhere in the title or description, or (for 3+ letters) a
+		// close match to a word in them, so "keychorn" still finds "Keychron".
+		// % and _ in what the user typed are matched literally, not as wildcards.
+		add("(l.title || ' ' || l.description) ILIKE '%%' || $%d || '%%'", likeEscape(q))
+		if utf8.RuneCountInString(q) >= 3 {
+			args = append(args, q)
+			where[len(where)-1] = fmt.Sprintf("(%s OR $%d <%% (l.title || ' ' || l.description))", where[len(where)-1], len(args))
+		}
 	}
 	if f.Category != "" {
 		add("l.category = $%d", f.Category)
@@ -250,6 +259,14 @@ func (s *Store) Listings(ctx context.Context, f ListingFilter) (ListingPage, err
 	var page ListingPage
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM listings l `+whereSQL, args...).Scan(&page.Total); err != nil {
 		return page, err
+	}
+	if f.Sort == "relevance" && q != "" {
+		// Title hits first, then the closest title, then the closest anywhere, then newest.
+		args = append(args, likeEscape(q), q)
+		order = fmt.Sprintf(`l.title ILIKE '%%' || $%d || '%%' DESC,
+			word_similarity($%[2]d, l.title) DESC,
+			word_similarity($%[2]d, l.title || ' ' || l.description) DESC,
+			l.created_at DESC, l.id DESC`, len(args)-1, len(args))
 	}
 	args = append(args, f.Limit, f.Offset)
 	rows, err := s.pool.Query(ctx, fmt.Sprintf(
@@ -445,4 +462,9 @@ func (s *Store) closePending(ctx context.Context, orderID, userID int64, sql str
 		return Order{}, ErrForbidden // visible, but this user has the wrong role for the action
 	}
 	return s.Order(ctx, orderID, userID)
+}
+
+// likeEscape makes % and _ match themselves in an ILIKE pattern.
+func likeEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }

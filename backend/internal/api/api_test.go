@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"sync"
 	"testing"
@@ -550,5 +551,50 @@ func TestOldPhotoGetsThumbnailOnFirstRequest(t *testing.T) {
 	_ = pool.QueryRow(context.Background(), `SELECT thumb IS NOT NULL FROM images WHERE name = 'old.png'`).Scan(&stored)
 	if !stored {
 		t.Fatal("thumbnail should be saved for next time")
+	}
+}
+
+func TestSearch(t *testing.T) {
+	ts := newServer(t)
+	seller := register(t, ts.URL, "mint@example.com", "Mint")
+	post := func(title, desc string) {
+		in := sampleListing(title, 500)
+		in.Description = desc
+		seller.do("POST", "/api/listings", in, 201, nil)
+	}
+	post("คีย์บอร์ด Mechanical Keychron K2", "สวิตช์ Brown ไฟ RGB")
+	post("ขาตั้งจอ", "วางคู่กับคีย์บอร์ดได้พอดี")
+	post("หนังสือ Calculus Stewart", "มีไฮไลต์บางหน้า")
+	post("ส่วนลด 50% ร้านกาแฟ", "")
+
+	titles := func(query string) []string {
+		var page struct {
+			Items []store.Listing `json:"items"`
+		}
+		seller.do("GET", "/api/listings?sort=relevance&q="+url.QueryEscape(query), nil, 200, &page)
+		var out []string
+		for _, l := range page.Items {
+			out = append(out, l.Title)
+		}
+		return out
+	}
+
+	// Thai substring with no spaces around it, title match ranked above a description match.
+	if got := titles("คีย์บอร์ด"); len(got) != 2 || got[0] != "คีย์บอร์ด Mechanical Keychron K2" {
+		t.Fatalf("คีย์บอร์ด → %v", got)
+	}
+	// Typos still find it.
+	for _, typo := range []string{"keychorn", "คียบอด"} {
+		if got := titles(typo); len(got) == 0 || got[0] != "คีย์บอร์ด Mechanical Keychron K2" {
+			t.Fatalf("%s → %v", typo, got)
+		}
+	}
+	// % is matched literally, not as "anything".
+	if got := titles("%"); len(got) != 1 || got[0] != "ส่วนลด 50% ร้านกาแฟ" {
+		t.Fatalf("%% → %v", got)
+	}
+	// Unrelated words find nothing.
+	if got := titles("ตู้เย็น"); len(got) != 0 {
+		t.Fatalf("ตู้เย็น → %v", got)
 	}
 }

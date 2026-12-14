@@ -15,7 +15,7 @@ export default function Home() {
 
   const q = params.get('q') ?? ''
   const category = params.get('category') ?? ''
-  const sort = params.get('sort') ?? 'new'
+  const sort = params.get('sort') ?? (q ? 'relevance' : 'new')
   const minPrice = params.get('minPrice') ?? ''
   const maxPrice = params.get('maxPrice') ?? ''
   const offset = Number(params.get('offset') ?? 0)
@@ -103,6 +103,7 @@ export default function Home() {
           <label className="sort">
             <span className="visually-hidden">เรียงตาม</span>
             <select value={sort} onChange={(e) => update({ sort: e.target.value })}>
+              {q && <option value="relevance">ตรงที่สุด</option>}
               <option value="new">ลงล่าสุด</option>
               <option value="price_asc">ราคาถูกก่อน</option>
               <option value="price_desc">ราคาแพงก่อน</option>
@@ -118,7 +119,7 @@ export default function Home() {
           {(minPrice || maxPrice) && (
             <FilterChip label={`ราคา ${minPrice || '0'} ถึง ${maxPrice || 'ไม่จำกัด'} บาท`} onClear={() => update({ minPrice: '', maxPrice: '' })} />
           )}
-          <button className="link" onClick={() => setParams(new URLSearchParams(sort !== 'new' ? { sort } : {}))}>
+          <button className="link" onClick={() => setParams(new URLSearchParams(sort !== 'new' && sort !== 'relevance' ? { sort } : {}))}>
             ล้างทั้งหมด
           </button>
         </div>
