@@ -468,3 +468,13 @@ func (s *Store) closePending(ctx context.Context, orderID, userID int64, sql str
 func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
+
+// ExpireStaleOrders marks pending requests older than maxAge as expired and
+// returns how many it changed. The listing stays on sale, and the buyer may ask again.
+func (s *Store) ExpireStaleOrders(ctx context.Context, maxAge time.Duration) (int64, error) {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE orders SET status = 'expired', updated_at = now()
+		 WHERE status = 'pending' AND created_at < now() - make_interval(secs => $1)`,
+		maxAge.Seconds())
+	return tag.RowsAffected(), err
+}

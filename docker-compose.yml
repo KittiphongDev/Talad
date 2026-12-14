@@ -25,6 +25,7 @@ services:
     environment:
       DATABASE_URL: postgres://postgres:postgres@db:5432/talad?sslmode=disable
       JWT_SECRET: change-me-in-production
+      EXPIRE_EVERY: 1h
       STATIC_DIR: /app/web
     ports:
       - "8080:8080"

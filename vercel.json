@@ -18,5 +18,8 @@
     { "source": "/api/(.*)", "destination": { "service": "api" } },
     { "source": "/uploads/(.*)", "destination": { "service": "api" } },
     { "source": "/(.*)", "destination": { "service": "web" } }
+  ],
+  "crons": [
+    { "path": "/api/cron/expire-orders", "schedule": "0 20 * * *" }
   ]
 }

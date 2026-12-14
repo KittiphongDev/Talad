@@ -63,6 +63,13 @@ func main() {
 		Log:        log,
 		Limits:     limits,
 		TrustProxy: os.Getenv("TRUST_PROXY") == "1",
+		CronSecret: os.Getenv("CRON_SECRET"),
+	}
+
+	// Self-hosted (Docker): expire stale purchase requests from a background
+	// goroutine. On Vercel, Vercel Cron calls /api/cron/expire-orders instead.
+	if every, err := time.ParseDuration(os.Getenv("EXPIRE_EVERY")); err == nil && every > 0 {
+		go api.RunExpiryWorker(ctx, srv.Store, log, every)
 	}
 	httpSrv := &http.Server{
 		Addr:              ":" + env("PORT", "8080"),

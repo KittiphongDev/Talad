@@ -30,7 +30,7 @@ export type Order = {
   sellerId: number
   sellerName: string
   message: string
-  status: 'pending' | 'accepted' | 'rejected' | 'cancelled'
+  status: 'pending' | 'accepted' | 'rejected' | 'cancelled' | 'expired'
   contact?: string
   createdAt: string
 }
@@ -171,6 +171,7 @@ export const orderStatus: Record<Order['status'], string> = {
   accepted: 'ตกลงซื้อขายแล้ว',
   rejected: 'ผู้ขายปฏิเสธ',
   cancelled: 'ยกเลิกแล้ว',
+  expired: 'หมดอายุ (ผู้ขายไม่ตอบใน 3 วัน)',
 }
 
 export const baht = (n: number) => '฿' + n.toLocaleString('th-TH')

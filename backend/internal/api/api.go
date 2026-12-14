@@ -23,6 +23,7 @@ type Server struct {
 
 	Limits     *Limits // nil: no rate limits
 	TrustProxy bool    // read the client IP from X-Forwarded-For (set behind Vercel)
+	CronSecret string  // bearer token Vercel Cron sends; empty disables /api/cron/*
 }
 
 // Categories is the fixed list of listing categories the UI offers.
@@ -61,6 +62,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/orders/{id}/accept", s.requireUser(s.acceptOrder))
 	mux.HandleFunc("POST /api/orders/{id}/reject", s.requireUser(s.rejectOrder))
 	mux.HandleFunc("POST /api/orders/{id}/cancel", s.requireUser(s.cancelOrder))
+
+	mux.HandleFunc("GET /api/cron/expire-orders", s.expireOrders)
 
 	mux.HandleFunc("POST /api/uploads", s.limit(lim.Uploads, s.requireUser(s.upload)))
 	mux.HandleFunc("GET /uploads/{name}", s.serveImage)

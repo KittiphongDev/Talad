@@ -598,3 +598,92 @@ func TestSearch(t *testing.T) {
 		t.Fatalf("ตู้เย็น → %v", got)
 	}
 }
+
+func TestExpireStaleOrders(t *testing.T) {
+	ts := newServerWith(t, func(s *api.Server) { s.CronSecret = "cron-test-secret" })
+	seller := register(t, ts.URL, "mint@example.com", "Mint")
+	buyer := register(t, ts.URL, "beam@example.com", "Beam")
+	var listing store.Listing
+	seller.do("POST", "/api/listings", sampleListing("พัดลม", 300), 201, &listing)
+	var old, fresh store.Order
+	buyer.do("POST", fmt.Sprintf("/api/listings/%d/orders", listing.ID), map[string]string{"message": "สนใจครับ"}, 201, &old)
+
+	pool, err := db.Connect(context.Background(), os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	// Make the request four days old.
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE orders SET created_at = now() - interval '4 days' WHERE id = $1`, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	var other store.Listing
+	seller.do("POST", "/api/listings", sampleListing("โต๊ะ", 500), 201, &other)
+	buyer.do("POST", fmt.Sprintf("/api/listings/%d/orders", other.ID), map[string]string{}, 201, &fresh)
+
+	cron := func(secret string) int {
+		req, _ := http.NewRequest("GET", ts.URL+"/api/cron/expire-orders", nil)
+		if secret != "" {
+			req.Header.Set("Authorization", "Bearer "+secret)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := cron(""); code != 401 {
+		t.Fatalf("no secret: %d, want 401", code)
+	}
+	if code := cron("wrong"); code != 401 {
+		t.Fatalf("wrong secret: %d, want 401", code)
+	}
+	if code := cron("cron-test-secret"); code != 200 {
+		t.Fatalf("cron: %d", code)
+	}
+
+	var outgoing []store.Order
+	buyer.do("GET", "/api/orders/outgoing", nil, 200, &outgoing)
+	status := map[int64]string{}
+	for _, o := range outgoing {
+		status[o.ID] = o.Status
+	}
+	if status[old.ID] != "expired" || status[fresh.ID] != "pending" {
+		t.Fatalf("statuses = %v, want old expired and fresh pending", status)
+	}
+	// The item is still for sale and the buyer can ask again.
+	buyer.do("POST", fmt.Sprintf("/api/listings/%d/orders", listing.ID), map[string]string{}, 201, nil)
+}
+
+func TestCronDisabledWithoutSecret(t *testing.T) {
+	ts := newServer(t)
+	resp, err := http.Get(ts.URL + "/api/cron/expire-orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("status = %d, want 404 when no CRON_SECRET is set", resp.StatusCode)
+	}
+}
+
+func TestMigrateTwiceAtOnce(t *testing.T) {
+	newServer(t) // fresh schema
+	pool, err := db.Connect(context.Background(), os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	// Two servers starting together: the advisory lock makes them take turns.
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- db.Migrate(context.Background(), pool) }()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+}

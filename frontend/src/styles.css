@@ -260,7 +260,7 @@ textarea { resize: vertical; }
 .status { flex: none; font-size: 0.8rem; font-weight: 600; padding: 2px 10px; border-radius: 12px; white-space: nowrap; }
 .status-pending { background: var(--warn-tint); color: var(--warn-text); }
 .status-accepted { background: var(--brand-tint); color: var(--brand-dark); }
-.status-rejected, .status-cancelled { background: var(--sunken); color: var(--text-2); }
+.status-rejected, .status-cancelled, .status-expired { background: var(--sunken); color: var(--text-2); }
 
 /* ---------- confirm dialog ---------- */
 .dialog { border: 0; padding: 0; border-radius: 14px; width: min(420px, calc(100% - 32px)); color: var(--text); background: var(--surface); box-shadow: 0 24px 60px rgba(10, 25, 20, 0.28); }
