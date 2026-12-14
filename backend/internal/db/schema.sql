@@ -75,3 +75,14 @@ CREATE TABLE IF NOT EXISTS images (
 -- A small JPEG preview for listing grids. Photos uploaded before thumbnails
 -- existed have none; it is made the first time someone asks for it.
 ALTER TABLE images ADD COLUMN IF NOT EXISTS thumb BYTEA;
+
+-- Chat between the buyer and seller of one purchase request.
+CREATE TABLE IF NOT EXISTS messages (
+    id         BIGSERIAL PRIMARY KEY,
+    order_id   BIGINT      NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    sender_id  BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    body       TEXT        NOT NULL CHECK (char_length(body) BETWEEN 1 AND 1000),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS messages_order_idx ON messages (order_id, id);
