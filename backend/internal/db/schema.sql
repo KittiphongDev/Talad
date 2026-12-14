@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS orders (
     listing_id BIGINT      NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
     buyer_id   BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     message    TEXT        NOT NULL DEFAULT '',
-    status     TEXT        NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'rejected', 'cancelled')),
+    status     TEXT        NOT NULL DEFAULT 'pending'
+               CONSTRAINT orders_status_check CHECK (status IN ('pending', 'accepted', 'rejected', 'cancelled', 'expired')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -45,6 +46,21 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE UNIQUE INDEX IF NOT EXISTS orders_one_open_per_buyer
     ON orders (listing_id, buyer_id) WHERE status IN ('pending', 'accepted');
 CREATE INDEX IF NOT EXISTS orders_buyer_idx ON orders (buyer_id);
+
+-- 'expired': the seller didn't answer in time. Databases created before that status
+-- existed get the wider CHECK here.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conname = 'orders_status_check' AND pg_get_constraintdef(oid) LIKE '%expired%') THEN
+        ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check;
+        ALTER TABLE orders ADD CONSTRAINT orders_status_check
+            CHECK (status IN ('pending', 'accepted', 'rejected', 'cancelled', 'expired'));
+    END IF;
+END $$;
+
+-- The expiry job looks for old pending requests; this keeps that a small index read.
+CREATE INDEX IF NOT EXISTS orders_pending_created_idx ON orders (created_at) WHERE status = 'pending';
 
 -- Uploaded listing photos live in the database, so the API needs no writable disk
 -- (serverless hosts such as Vercel only give functions a temporary filesystem).

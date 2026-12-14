@@ -32,9 +32,23 @@ func Connect(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
-// Migrate creates the tables if they do not exist yet. The schema is idempotent.
+// migrateLock is an arbitrary number that names the schema lock.
+const migrateLock = 7_301_0001
+
+// Migrate creates or updates the tables. The schema is idempotent, and an advisory
+// lock makes sure two servers starting at the same moment (common on Vercel) apply
+// it one after the other instead of tripping over each other.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	if _, err := pool.Exec(ctx, schema); err != nil {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire connection: %w", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrateLock); err != nil {
+		return fmt.Errorf("lock schema: %w", err)
+	}
+	defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, migrateLock) //nolint:errcheck
+	if _, err := conn.Exec(ctx, schema); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
 	return nil
