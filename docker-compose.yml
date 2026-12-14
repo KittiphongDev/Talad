@@ -1,0 +1,37 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: talad
+    ports:
+      - "${DB_PORT:-5433}:5432"  # host port 5433 so it never clashes with a locally installed PostgreSQL
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/initdb:/docker-entrypoint-initdb.d
+    # Ready only once Postgres accepts TCP connections (it doesn't during first-run setup),
+    # so `docker compose up -d --wait db` returns when the API can actually connect.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "talad"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/talad?sslmode=disable
+      JWT_SECRET: change-me-in-production
+      STATIC_DIR: /app/web
+      UPLOAD_DIR: /app/uploads
+    ports:
+      - "8080:8080"
+    volumes:
+      - uploads:/app/uploads
+
+volumes:
+  pgdata:
+  uploads:
